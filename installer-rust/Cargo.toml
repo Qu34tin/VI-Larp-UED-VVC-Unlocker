@@ -1,6 +1,6 @@
 [package]
 name = "larp-unlocker-installer"
-version = "2.0.10"
+version = "2.0.11"
 edition = "2021"
 description = "Ultimate + Vintage unlocker installer for Gimzzy-Larp, CNF Larp, LarpCity and related builds"
 license = "MIT"

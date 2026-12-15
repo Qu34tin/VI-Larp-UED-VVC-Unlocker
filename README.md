@@ -49,6 +49,7 @@ A single native Windows executable (written in Rust) that installs the supplied 
 | **Safe by design** | Every replaced file is backed up first with a unique `backup-<id>` name; writes are staged and verified by hash before they land; foreign DLLs are refused, never overwritten. |
 | **Built-in recovery** | Restore any backup, reinstall the original unlocker, disable it, or restore the pristine game exe — anytime, from the wizard or the command line. |
 | **Controller diagnostic** | Live XInput + joystick sampling (`--check-controller`) to find the right joystick index; nothing is saved or sent anywhere. |
+| **Exe icon patcher** | Replace any runner exe's icon with the GTA VI logo (original backed up first) — from the Recovery card or `--patch-icon`. Works for every runner. |
 
 ## Supported runners
 
@@ -85,6 +86,7 @@ No administrator rights are required, but the selected folder must be writable.
 | Command | Effect |
 | --- | --- |
 | `UltimateVintageUnlocker.exe --check-controller [seconds]` | Live controller diagnostic for 1–120 seconds (default 15). |
+| `UltimateVintageUnlocker.exe --patch-icon <game-or-bin-folder-or-exe>` | Replace the runner exe's icon with the embedded GTA VI icon (backup created first). |
 | `UltimateVintageUnlocker.exe --patch-larpcity-exe <game-or-bin-folder> [--force]` | Patch `larp.exe`/`vodka.exe` in place (`--force` also patches unrecognised builds via the override fallback). |
 | `UltimateVintageUnlocker.exe --restore-larp-backup <game-or-bin-folder>` | Restore the pristine `larp.exe` from its newest backup (patched exe is backed up first). |
 | `UltimateVintageUnlocker.exe --patch-minixs-exe <game-or-bin-folder>` | Patch `MiniXS.exe`/`MiniVI.exe` license references in place. |
@@ -117,7 +119,7 @@ Run `UltimateVintageUnlocker.exe --check-controller [seconds]` (1–120, default
 
 | File | SHA-256 |
 | --- | --- |
-| `UltimateVintageUnlocker.exe` (v2.0.10 installer) | `30427ED19E2165689CFABA48C76B000FEDDA6430E5BC92C1CCB62E735573DF99` |
+| `UltimateVintageUnlocker.exe` (v2.0.11 installer) | `F02051691306D57BAFD28E3F7626C89A591CE2107A77E527BDDDBBF13AB4ED5E` |
 | Bundled unlocker DLL (`xinput1_4.dll`) | `9DFEAE0B32A3E39377906707148235792CB167432911CAC60360B05D69533ECF` |
 | Controller-proxy DLL (`proxy/xinput1_4.dll`, installed with controller support) | `2F080DCC3B116133003AEBB59D2F94A6767907E85B5A4AC41F7AA6C45AA5023A` |
 

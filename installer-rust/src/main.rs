@@ -3,6 +3,7 @@
 mod app;
 mod core;
 mod diagnostic;
+pub(crate) mod icon;
 
 use std::path::{Path, PathBuf};
 
@@ -11,6 +12,7 @@ const RESTORE_FLAG: &str = "--restore-larp-backup";
 const MINIXS_PATCH_FLAG: &str = "--patch-minixs-exe";
 const MINIXS_RESTORE_FLAG: &str = "--restore-minixs-backup";
 const FORCE_FLAG: &str = "--force";
+const ICON_FLAG: &str = "--patch-icon";
 
 /// Value for `--flag <path>` or `--flag=<path>`; `Some(None)` when the flag
 /// is present but has no usable value.
@@ -58,6 +60,7 @@ fn print_usage() {
     println!("  UltimateVintageUnlocker.exe {RESTORE_FLAG} <game-or-bin-folder>");
     println!("  UltimateVintageUnlocker.exe {MINIXS_PATCH_FLAG} <game-or-bin-folder>");
     println!("  UltimateVintageUnlocker.exe {MINIXS_RESTORE_FLAG} <game-or-bin-folder>");
+    println!("  UltimateVintageUnlocker.exe {ICON_FLAG} <game-or-bin-folder-or-exe>");
 }
 
 /// Handle `--patch-larpcity-exe` / `--restore-larp-backup`.
@@ -195,6 +198,40 @@ fn run_minixs_cli(args: &[String]) -> Option<i32> {
     Some(code)
 }
 
+/// Handle `--patch-icon <folder-or-exe>`: replace the runner exe's icon
+/// with the embedded GTA VI icon (backup created first).
+/// Returns the exit code when the flag was given.
+fn run_icon_cli(args: &[String]) -> Option<i32> {
+    let value = flag_value(args, ICON_FLAG)?;
+    let attached = diagnostic::ensure_console();
+    let created_console = !attached;
+    let Some(value) = value else {
+        print_usage();
+        maybe_pause(created_console);
+        return Some(2);
+    };
+    let code = match core::patch_runner_icon(&PathBuf::from(&value)) {
+        Ok(report) => {
+            println!("Icon patched: {}", report.exe.display());
+            println!("Original backed up as: {}", report.backup.display());
+            println!(
+                "Icon frames: {} ({} old resource(s) removed)",
+                report.frames, report.removed
+            );
+            if report.was_signed {
+                println!("Warning: the exe was signed; its signature is now invalid.");
+            }
+            0
+        }
+        Err(e) => {
+            println!("Error: {e}");
+            1
+        }
+    };
+    maybe_pause(created_console);
+    Some(code)
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--check-controller") {
@@ -204,6 +241,9 @@ fn main() {
         std::process::exit(code);
     }
     if let Some(code) = run_minixs_cli(&args) {
+        std::process::exit(code);
+    }
+    if let Some(code) = run_icon_cli(&args) {
         std::process::exit(code);
     }
     app::run();

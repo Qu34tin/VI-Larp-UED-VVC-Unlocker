@@ -16,6 +16,10 @@ pub const EXPECTED_PROXY_HASH: &str =
 pub const ORIGINAL_DLL: &[u8] = include_bytes!("../../xinput1_4.dll");
 pub const PROXY_DLL: &[u8] = include_bytes!("../../proxy/xinput1_4.dll");
 
+/// GTA VI icon embedded for `patch_runner_icon` (same bytes as the
+/// installer's own embedded app icon).
+pub const GTA_ICON_BYTES: &[u8] = include_bytes!("../assets/app.ico");
+
 const COMPANION_NAME: &str = "unlocker_original.dll";
 const SLOT_FILE_NAME: &str = "gimzzy_controller_slot.txt";
 const DLL_NAME: &str = "xinput1_4.dll";
@@ -1207,6 +1211,32 @@ pub fn find_latest_xinput_backup(bin: &Path) -> Option<PathBuf> {
         }
     }
     best.map(|(_, p)| p)
+}
+
+/// Resolve any supported runner exe from a folder, its `bin` folder, or
+/// the exe file itself: MiniXS/MiniVI loose exes first, then the
+/// `larp.exe`/`vodka.exe` pair.
+pub fn resolve_runner_exe(path: &Path) -> Result<PathBuf, String> {
+    if path.is_file() {
+        return Ok(path.to_path_buf());
+    }
+    let bin = resolve_bin(path);
+    for name in MINIXS_EXE_MARKERS {
+        let exe = bin.join(name);
+        if exe.is_file() {
+            return Ok(exe);
+        }
+    }
+    larp_exe_path(&bin).map_err(|e| e.to_string())
+}
+
+/// Replace the icon of the runner exe in `path` (any supported runner:
+/// Gimzzy/CNF/larp-amd/LarpCity `larp.exe`, Vodka `vodka.exe`,
+/// MiniXS/MiniVI) with the embedded GTA VI icon. The original exe is
+/// backed up to `<exe>.icon-backup` first.
+pub fn patch_runner_icon(path: &Path) -> Result<crate::icon::IconPatchReport, String> {
+    let exe = resolve_runner_exe(path)?;
+    crate::icon::patch_exe_icon(&exe, GTA_ICON_BYTES)
 }
 
 #[cfg(test)]

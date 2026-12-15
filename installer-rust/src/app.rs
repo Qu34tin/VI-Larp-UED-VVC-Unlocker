@@ -512,6 +512,15 @@ impl InstallerApp {
                                         }
                                     }
                                 }
+                                ui.add_space(8.0);
+                                if ui
+                                    .add(secondary_button("Patch exe icon (GTA VI)", Vec2::new(200.0, 36.0)))
+                                    .clicked()
+                                {
+                                    if let Some(modal) = self.start_patch_icon() {
+                                        self.modal = Some(modal);
+                                    }
+                                }
                             });
 
                             ui.add_space(12.0);
@@ -1086,6 +1095,29 @@ impl InstallerApp {
             ),
             action: ConfirmAction::RestoreMinixsExe { bin },
         })
+    }
+
+    fn start_patch_icon(&mut self) -> Option<Modal> {
+        let bin = self.bin.clone()?;
+        match core::patch_runner_icon(&bin) {
+            Ok(report) => Some(Modal::message(
+                "Patch exe icon".to_string(),
+                format!(
+                    "The runner exe now uses the GTA VI icon.\n\nExe: {}\nBackup: {}\nIcon frames: {} ({} old resource(s) removed){}",
+                    report.exe.display(),
+                    report.backup.display(),
+                    report.frames,
+                    report.removed,
+                    if report.was_signed {
+                        "\n\nWarning: the exe was signed; its signature is now invalid."
+                    } else {
+                        ""
+                    }
+                ),
+                false,
+            )),
+            Err(e) => Some(Modal::message("Patch exe icon".to_string(), e, true)),
+        }
     }
 
     fn compat_line(&self) -> Option<(String, Color32)> {

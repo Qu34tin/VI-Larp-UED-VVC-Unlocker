@@ -1714,7 +1714,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "larp-unlocker-installer"
-version = "2.0.10"
+version = "2.0.11"
 dependencies = [
  "eframe",
  "egui",
