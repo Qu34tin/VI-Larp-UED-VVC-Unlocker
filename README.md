@@ -117,7 +117,7 @@ Run `UltimateVintageUnlocker.exe --check-controller [seconds]` (1–120, default
 
 | File | SHA-256 |
 | --- | --- |
-| `UltimateVintageUnlocker.exe` (v2.0.9 installer) | `6A2156A6EAEB668FDEBBC893E7D622C0582581E67B4CB0F3CB88BA4CB830051E` |
+| `UltimateVintageUnlocker.exe` (v2.0.10 installer) | `30427ED19E2165689CFABA48C76B000FEDDA6430E5BC92C1CCB62E735573DF99` |
 | Bundled unlocker DLL (`xinput1_4.dll`) | `9DFEAE0B32A3E39377906707148235792CB167432911CAC60360B05D69533ECF` |
 | Controller-proxy DLL (`proxy/xinput1_4.dll`, installed with controller support) | `2F080DCC3B116133003AEBB59D2F94A6767907E85B5A4AC41F7AA6C45AA5023A` |
 

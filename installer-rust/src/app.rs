@@ -1205,11 +1205,19 @@ fn secondary_button(text: &str, size: Vec2) -> egui::Button<'static> {
 }
 
 pub fn run() {
+    // Runtime window icon (title bar + taskbar). Without this eframe
+    // substitutes its default egui icon, overriding the exe's embedded
+    // icon resource. The 256px GTA frame is the same artwork as the
+    // embedded app.ico used by the file/taskbar icon resource.
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([1040.0, 720.0])
+        .with_min_inner_size([900.0, 620.0])
+        .with_title("Ultimate + Vintage Unlocker");
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon-256.png")) {
+        viewport = viewport.with_icon(icon);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1040.0, 720.0])
-            .with_min_inner_size([900.0, 620.0])
-            .with_title("Ultimate + Vintage Unlocker"),
+        viewport,
         ..Default::default()
     };
     let result = eframe::run_native(

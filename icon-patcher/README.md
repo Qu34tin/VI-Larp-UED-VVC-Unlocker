@@ -22,6 +22,10 @@ Patch the icon of **any** Windows `.exe` (or `.dll`) to the GTA VI logo — or t
 - Signed targets are detected and warned about — patching invalidates an Authenticode signature.
 - Close the target program first; a running/locked exe cannot be patched.
 
+## Taskbar note
+
+The file/Explorer icon always comes from the PE resources this tool patches. The **taskbar button while the program runs** uses the window icon the program sets at runtime: apps that don't set one (or set it from their own embedded icon resource) show the patched logo in the taskbar too. Apps that explicitly set a different runtime icon (e.g. egui/eframe's default icon unless `.with_icon(...)` is used) keep showing that icon until rebuilt — no static patch can override a runtime-set window icon. If Explorer/the taskbar still shows the old cached icon after patching, refresh the icon cache (`ie4uinit.exe -show`) and, for pinned shortcuts, unpin/re-pin the app.
+
 ## Build
 
 ```powershell
