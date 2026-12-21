@@ -33,8 +33,8 @@ const STEPS: [(&str, &str); 3] = [
         "Select the game folder or its bin folder with larp.exe, the MiniXS folder, or the Victory Bogdy build folder.",
     ),
     (
-        "Pick your controller",
-        "Select the joystick number used by your controller.",
+        "Controller (optional)",
+        "Install controller support or choose unlock only.",
     ),
     (
         "Confirm and play",
@@ -45,9 +45,9 @@ const STEPS: [(&str, &str); 3] = [
 const PICKER_TITLE: &str =
     "Select your game folder or its bin folder (containing larp.exe), the folder containing MiniXS.exe, or the Victory Bogdy build folder (containing victory-amd.exe).";
 
-const LARPCITY_NOTE: &str = "This folder uses the LarpCity runner. Setup also patches larp.exe (with a backup) so content unlocks on this build, plus controller support. Use Recovery → Restore original larp.exe to undo.";
+const LARPCITY_NOTE: &str = "This folder uses the LarpCity runner. Setup also patches larp.exe (with a backup) so content unlocks on this build. Use Recovery → Restore original larp.exe to undo.";
 
-const VICTORY_NOTE: &str = "This folder uses the Victory Bogdy runner. Setup also patches the runner executable (with a backup) so packages and durables unlock on this build, plus controller support. Use Recovery → Restore original Victory exe to undo.";
+const VICTORY_NOTE: &str = "This folder uses the Victory Bogdy runner. Setup also patches the runner executable (with a backup) so packages and durables unlock on this build. Use Recovery → Restore original Victory exe to undo.";
 
 #[allow(dead_code)]
 enum ConfirmAction {
@@ -55,6 +55,7 @@ enum ConfirmAction {
     RestoreBackup { bin: PathBuf, backup: PathBuf },
     RestoreOriginal { bin: PathBuf },
     Disable { bin: PathBuf },
+    RemoveController { bin: PathBuf },
     RestoreLarpExe { bin: PathBuf },
     RestoreMinixsExe { bin: PathBuf },
     RestoreVictoryExe { bin: PathBuf },
@@ -65,6 +66,7 @@ impl ConfirmAction {
         match self {
             ConfirmAction::Install => "Install",
             ConfirmAction::Disable { .. } => "Disable",
+            ConfirmAction::RemoveController { .. } => "Remove",
             _ => "Restore",
         }
     }
@@ -95,12 +97,14 @@ pub struct InstallerApp {
     bin_found_auto: bool,
     auto_checked: bool,
     slot: u32,
+    install_controller: bool,
     modal: Option<Modal>,
     exe_name: Option<String>,
     runner: core::RunnerKind,
     larp_state: core::LarpExeState,
     minixs_state: core::MiniXsExeState,
     victory_state: core::VictoryBogdyExeState,
+    xinput_state: core::XinputState,
 }
 
 impl InstallerApp {
@@ -122,12 +126,14 @@ impl InstallerApp {
             bin_found_auto: false,
             auto_checked: false,
             slot: 0,
+            install_controller: true,
             modal: None,
             exe_name: None,
             runner: core::RunnerKind::Unknown,
             larp_state: core::LarpExeState::NoExe,
             minixs_state: core::MiniXsExeState::Unpatched,
             victory_state: core::VictoryBogdyExeState::Unpatched,
+            xinput_state: core::XinputState::Missing,
         };
 
         if app.bin.is_none() {
@@ -149,6 +155,7 @@ impl InstallerApp {
                 self.larp_state = core::larp_exe_state(path);
                 self.minixs_state = core::minixs_exe_state(path);
                 self.victory_state = core::victory_bogdy_exe_state(path);
+                self.xinput_state = core::xinput_state(path);
                 let text = path.display().to_string();
                 if self.bin_found_auto {
                     format!("{text}  (found automatically)")
@@ -162,9 +169,28 @@ impl InstallerApp {
                 self.larp_state = core::LarpExeState::NoExe;
                 self.minixs_state = core::MiniXsExeState::Unpatched;
                 self.victory_state = core::VictoryBogdyExeState::Unpatched;
+                self.xinput_state = core::XinputState::Missing;
                 "No folder selected".to_string()
             }
         };
+    }
+
+    /// True when the unlock lives in the game executable (so "unlock only"
+    /// needs no bundled DLL and can leave an existing `xinput1_4.dll` alone).
+    fn unlock_lives_in_exe(&self) -> bool {
+        matches!(
+            self.runner,
+            core::RunnerKind::LarpCity
+                | core::RunnerKind::Vodka
+                | core::RunnerKind::MiniXs
+                | core::RunnerKind::VictoryBogdy
+        ) || (self.runner == core::RunnerKind::Unknown
+            && matches!(
+                self.larp_state,
+                core::LarpExeState::Unpatched
+                    | core::LarpExeState::Patched
+                    | core::LarpExeState::Other
+            ))
     }
 
     fn status_text(&self) -> &'static str {
@@ -368,7 +394,7 @@ impl InstallerApp {
                     ui.add_space(6.0);
                     ui.label(
                         RichText::new(
-                            "Installs Ultimate Edition, the Vintage Vice City Pack and controller support. Launch the game the way you always do.",
+                            "Installs Ultimate Edition, the Vintage Vice City Pack and optional controller support. Launch the game the way you always do.",
                         )
                         .size(13.0)
                         .color(MUTED),
@@ -404,7 +430,11 @@ impl InstallerApp {
                     // Navigation
                     let enabled = self.step != 0 || self.bin.is_some();
                     let main_label = if self.step >= 2 {
-                        "Install + controller"
+                        if self.install_controller {
+                            "Install + controller"
+                        } else {
+                            "Install unlock only"
+                        }
                     } else {
                         "Continue"
                     };
@@ -423,7 +453,7 @@ impl InstallerApp {
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui
-                                .add_enabled(enabled, primary_button(main_label, Vec2::new(200.0, 40.0)))
+                                .add_enabled(enabled, primary_button(main_label, Vec2::new(220.0, 40.0)))
                                 .clicked()
                             {
                                 main_clicked = true;
@@ -440,11 +470,18 @@ impl InstallerApp {
                             1 => self.step = 2,
                             _ => {
                                 if let Some(bin) = &self.bin {
-                                    let mut body = format!(
-                                        "Install unlocker + controller support in:\n{}\n\nJoystick number: {}\nExisting files are backed up before replacement.",
-                                        bin.display(),
-                                        self.slot
-                                    );
+                                    let mut body = if self.install_controller {
+                                        format!(
+                                            "Install unlocker + controller support in:\n{}\n\nJoystick number: {}\nExisting files are backed up before replacement.",
+                                            bin.display(),
+                                            self.slot
+                                        )
+                                    } else {
+                                        format!(
+                                            "Install unlock only (no controller support) in:\n{}\n\nThe game is unlocked without installing the controller proxy. On LarpCity, Vodka, MiniXS/MiniVI and Victory Bogdy an existing xinput1_4.dll (for example Kerosene's) is left untouched; a previously installed controller proxy is removed and your previous DLL backup restored when available. Existing files are backed up before replacement.",
+                                            bin.display()
+                                        )
+                                    };
                                     if self.runner == core::RunnerKind::LarpCity
                                         || self.runner == core::RunnerKind::Vodka
                                         || matches!(
@@ -542,6 +579,24 @@ impl InstallerApp {
                                         }
                                     }
                                 }
+                                ui.add_space(8.0);
+                                if ui
+                                    .add(secondary_button("Remove controller support", Vec2::new(200.0, 36.0)))
+                                    .clicked()
+                                {
+                                    if let Some(modal) = self.start_remove_controller() {
+                                        self.modal = Some(modal);
+                                    }
+                                }
+                                ui.add_space(8.0);
+                                if ui
+                                    .add(secondary_button("Patch exe icon (GTA VI)", Vec2::new(200.0, 36.0)))
+                                    .clicked()
+                                {
+                                    if let Some(modal) = self.start_patch_icon() {
+                                        self.modal = Some(modal);
+                                    }
+                                }
                             });
 
                             ui.add_space(12.0);
@@ -620,45 +675,75 @@ impl InstallerApp {
         );
         ui.add_space(4.0);
         ui.label(
-            RichText::new("Joystick number of your controller — usually 0. Use Check controller to identify it: run it, then move the sticks and press buttons.")
+            RichText::new("Choose whether to install controller support or only the unlock.")
                 .size(12.0)
                 .color(MUTED),
         );
         ui.add_space(16.0);
 
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::DragValue::new(&mut self.slot)
-                    .speed(1)
-                    .range(0..=255)
-                    .fixed_decimals(0),
+        ui.checkbox(
+            &mut self.install_controller,
+            RichText::new("Install controller support (gamepad users)").size(13.0).color(INK),
+        );
+        ui.add_space(6.0);
+        if self.install_controller {
+            ui.label(
+                RichText::new("Installs the controller proxy DLL (xinput1_4.dll), the companion unlocker DLL and the controller slot file. An existing xinput1_4.dll is backed up first.")
+                    .size(11.5)
+                    .color(MUTED),
             );
-            ui.add_space(12.0);
-            for n in 0..=3u32 {
-                let active = self.slot == n;
-                let btn = if active {
-                    primary_button(&n.to_string(), Vec2::new(40.0, 40.0))
-                } else {
-                    secondary_button(&n.to_string(), Vec2::new(40.0, 40.0))
-                };
-                if ui.add(btn).clicked() {
-                    self.slot = n;
+        } else {
+            ui.label(
+                RichText::new("Unlock only: no controller proxy, companion DLL or slot file is installed. On LarpCity, Vodka, MiniXS/MiniVI and Victory Bogdy the unlock is applied by patching the runner exe, so an existing xinput1_4.dll (for example Kerosene's) is left untouched. If this installer's controller proxy is currently installed, it is removed and your previous xinput1_4.dll backup is restored when available. Gimzzy-Larp/CNF Larp get the plain unlocker DLL without the proxy.")
+                    .size(11.5)
+                    .color(MUTED),
+            );
+        }
+        ui.add_space(16.0);
+
+        let controller_enabled = self.install_controller;
+        ui.add_enabled_ui(controller_enabled, |ui| {
+            ui.label(
+                RichText::new("Joystick number of your controller — usually 0. Use Check controller to identify it: run it, then move the sticks and press buttons.")
+                    .size(12.0)
+                    .color(MUTED),
+            );
+            ui.add_space(16.0);
+
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::DragValue::new(&mut self.slot)
+                        .speed(1)
+                        .range(0..=255)
+                        .fixed_decimals(0),
+                );
+                ui.add_space(12.0);
+                for n in 0..=3u32 {
+                    let active = self.slot == n;
+                    let btn = if active {
+                        primary_button(&n.to_string(), Vec2::new(40.0, 40.0))
+                    } else {
+                        secondary_button(&n.to_string(), Vec2::new(40.0, 40.0))
+                    };
+                    if ui.add(btn).clicked() {
+                        self.slot = n;
+                    }
+                    ui.add_space(8.0);
+                }
+            });
+
+            ui.add_space(16.0);
+            ui.horizontal_wrapped(|ui| {
+                if self.secondary_button(ui, "Check controller", Vec2::new(150.0, 38.0)).clicked() {
+                    self.spawn_check_controller();
                 }
                 ui.add_space(8.0);
-            }
-        });
-
-        ui.add_space(16.0);
-        ui.horizontal_wrapped(|ui| {
-            if self.secondary_button(ui, "Check controller", Vec2::new(150.0, 38.0)).clicked() {
-                self.spawn_check_controller();
-            }
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new("Opens a console with live readings. Nothing is saved.")
-                    .size(11.0)
-                    .color(FAINT),
-            );
+                ui.label(
+                    RichText::new("Opens a console with live readings. Nothing is saved.")
+                        .size(11.0)
+                        .color(FAINT),
+                );
+            });
         });
     }
 
@@ -715,7 +800,39 @@ impl InstallerApp {
             },
         };
         self.summary_row(ui, "Runner", runner_text, runner_color);
-        self.summary_row(ui, "Controller slot", &self.slot.to_string(), INK);
+        self.summary_row(
+            ui,
+            "Controller",
+            if self.install_controller {
+                "Install controller support"
+            } else {
+                "Unlock only (no controller)"
+            },
+            if self.install_controller { INK } else { CYAN },
+        );
+        if self.install_controller {
+            self.summary_row(ui, "Controller slot", &self.slot.to_string(), INK);
+        }
+        if self.bin.is_some() && self.xinput_state == core::XinputState::Foreign {
+            ui.add_space(4.0);
+            let (text, color) = if !self.install_controller && self.unlock_lives_in_exe() {
+                (
+                    "The existing xinput1_4.dll (for example Kerosene's) will be left untouched.",
+                    GREEN,
+                )
+            } else if self.install_controller {
+                (
+                    "Note: an existing xinput1_4.dll not from this installer was found (for example Kerosene's). Install + controller will replace it (a backup is saved). Choose Unlock only to keep it.",
+                    AMBER,
+                )
+            } else {
+                (
+                    "Note: this runner needs the bundled unlocker DLL for the unlock, so the existing xinput1_4.dll will be backed up and replaced.",
+                    AMBER,
+                )
+            };
+            ui.label(RichText::new(text).size(11.5).color(color));
+        }
         if self.runner == core::RunnerKind::LarpCity {
             ui.add_space(4.0);
             let (text, color) = if self.larp_state == core::LarpExeState::Other {
@@ -871,93 +988,45 @@ impl InstallerApp {
                     ));
                     return;
                 };
-                let runner = self.runner;
-                let larp_state = self.larp_state;
+                let mode = if self.install_controller {
+                    core::InstallMode::UnlockAndController
+                } else {
+                    core::InstallMode::UnlockOnly
+                };
+                let slot = self.slot;
                 self.step = 0;
                 self.bin = None;
                 self.bin_found_auto = false;
                 self.refresh_bin_text();
-                match core::install_controller_beta(&bin, self.slot) {
+                match core::install(&bin, mode, slot) {
                     Ok(result) => {
-                        let mut body = result;
-                        if runner == core::RunnerKind::LarpCity
-                            || runner == core::RunnerKind::Gimzzy
-                            || runner == core::RunnerKind::Vodka
-                            || larp_state == core::LarpExeState::Unpatched
-                            || larp_state == core::LarpExeState::Other
-                        {
-                            let force = runner == core::RunnerKind::Gimzzy
-                                || runner == core::RunnerKind::Vodka
-                                || larp_state == core::LarpExeState::Other;
-                            if let Ok(report) = core::patch_larpcity_exe(&bin, force) {
-                                let exe_name = report.exe.file_name().and_then(|n| n.to_str()).unwrap_or("exe");
-                                if report.already_patched {
-                                    body.push_str(&format!(
-                                        "\n\n{} is already patched: {}\nSHA-256: {}",
-                                        exe_name, report.exe.display(), report.sha256_after
-                                    ));
-                                } else {
-                                    body.push_str(&format!(
-                                        "\n\n{} patched: {}\nSHA-256 before: {}\nSHA-256 after: {}",
-                                        exe_name, report.exe.display(), report.sha256_before, report.sha256_after
-                                    ));
-                                }
-                            }
-                        }
-                        if runner == core::RunnerKind::MiniXs
-                            || self.minixs_state == core::MiniXsExeState::Unpatched
-                        {
-                            if let Ok(report) = core::patch_minixs_exe(&bin) {
-                                if report.already_patched {
-                                    body.push_str(&format!(
-                                        "\n\nMiniXS.exe is already patched: {}\nSHA-256: {}",
-                                        report.exe.display(),
-                                        report.sha256_after
-                                    ));
-                                } else {
-                                    body.push_str(&format!(
-                                        "\n\nMiniXS.exe patched: {}\nSHA-256 before: {}\nSHA-256 after: {}",
-                                        report.exe.display(),
-                                        report.sha256_before,
-                                        report.sha256_after
-                                    ));
-                                }
-                            }
-                        }
-                        if runner == core::RunnerKind::VictoryBogdy {
-                            if let Ok(report) = core::patch_victory_bogdy_exe(&bin) {
-                                let exe_name = report
-                                    .exe
-                                    .file_name()
-                                    .and_then(|n| n.to_str())
-                                    .unwrap_or("Victory Bogdy exe");
-                                if report.already_patched {
-                                    body.push_str(&format!(
-                                        "\n\n{} is already patched: {}\nSHA-256: {}",
-                                        exe_name,
-                                        report.exe.display(),
-                                        report.sha256_after
-                                    ));
-                                } else {
-                                    body.push_str(&format!(
-                                        "\n\n{} patched: {}\nSHA-256 before: {}\nSHA-256 after: {}",
-                                        exe_name,
-                                        report.exe.display(),
-                                        report.sha256_before,
-                                        report.sha256_after
-                                    ));
-                                }
-                            }
-                        }
                         self.modal = Some(Modal::message(
                             "Installation complete".to_string(),
-                            body,
+                            result,
                             false,
                         ));
                     }
                     Err(e) => {
                         self.modal = Some(Modal::message(
                             "Installation failed".to_string(),
+                            e,
+                            true,
+                        ));
+                    }
+                }
+            }
+            ConfirmAction::RemoveController { bin } => {
+                match core::remove_controller_support(&bin) {
+                    Ok(result) => {
+                        self.modal = Some(Modal::message(
+                            "Remove controller support".to_string(),
+                            result,
+                            false,
+                        ));
+                    }
+                    Err(e) => {
+                        self.modal = Some(Modal::message(
+                            "Remove controller support failed".to_string(),
                             e,
                             true,
                         ));
@@ -1206,6 +1275,41 @@ impl InstallerApp {
         })
     }
 
+    fn start_remove_controller(&mut self) -> Option<Modal> {
+        let bin = self.bin.clone()?;
+        Some(Modal::Confirm {
+            title: "Remove controller support".to_string(),
+            body: format!(
+                "Remove the controller proxy installed by this installer?\n\nGame folder: {}\n\nOn LarpCity, Vodka, MiniXS/MiniVI and Victory Bogdy the proxy is removed and a previous xinput1_4.dll backup (for example Kerosene's) is restored when available. On Gimzzy-Larp/CNF Larp the proxy is replaced by the plain unlocker DLL. The game unlock and any patched exe are kept.",
+                bin.display()
+            ),
+            action: ConfirmAction::RemoveController { bin },
+        })
+    }
+
+    fn start_patch_icon(&mut self) -> Option<Modal> {
+        let bin = self.bin.clone()?;
+        match core::patch_runner_icon(&bin) {
+            Ok(report) => Some(Modal::message(
+                "Patch exe icon".to_string(),
+                format!(
+                    "The runner exe now uses the GTA VI icon.\n\nExe: {}\nBackup: {}\nIcon frames: {} ({} old resource(s) removed){}",
+                    report.exe.display(),
+                    report.backup.display(),
+                    report.frames,
+                    report.removed,
+                    if report.was_signed {
+                        "\n\nWarning: the exe was signed; its signature is now invalid."
+                    } else {
+                        ""
+                    }
+                ),
+                false,
+            )),
+            Err(e) => Some(Modal::message("Patch exe icon".to_string(), e, true)),
+        }
+    }
+
     fn compat_line(&self) -> Option<(String, Color32)> {
         self.bin.as_ref()?;
         let exe = self
@@ -1327,11 +1431,19 @@ fn secondary_button(text: &str, size: Vec2) -> egui::Button<'static> {
 }
 
 pub fn run() {
+    // Runtime window icon (title bar + taskbar). Without this eframe
+    // substitutes its default egui icon, overriding the exe's embedded
+    // icon resource. The 256px GTA frame is the same artwork as the
+    // embedded app.ico used by the file/taskbar icon resource.
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([1040.0, 720.0])
+        .with_min_inner_size([900.0, 620.0])
+        .with_title("Ultimate + Vintage Unlocker");
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon-256.png")) {
+        viewport = viewport.with_icon(icon);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1040.0, 720.0])
-            .with_min_inner_size([900.0, 620.0])
-            .with_title("Ultimate + Vintage Unlocker"),
+        viewport,
         ..Default::default()
     };
     let result = eframe::run_native(
