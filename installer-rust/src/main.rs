@@ -3,6 +3,7 @@
 mod app;
 mod core;
 mod diagnostic;
+pub(crate) mod icon;
 
 use std::path::{Path, PathBuf};
 
@@ -12,6 +13,9 @@ const MINIXS_PATCH_FLAG: &str = "--patch-minixs-exe";
 const MINIXS_RESTORE_FLAG: &str = "--restore-minixs-backup";
 const VICTORY_PATCH_FLAG: &str = "--patch-victory-exe";
 const VICTORY_RESTORE_FLAG: &str = "--restore-victory-backup";
+const UNLOCK_ONLY_FLAG: &str = "--install-unlock-only";
+const REMOVE_CONTROLLER_FLAG: &str = "--remove-controller";
+const ICON_FLAG: &str = "--patch-icon";
 const FORCE_FLAG: &str = "--force";
 
 /// Value for `--flag <path>` or `--flag=<path>`; `Some(None)` when the flag
@@ -62,6 +66,9 @@ fn print_usage() {
     println!("  UltimateVintageUnlocker.exe {MINIXS_RESTORE_FLAG} <game-or-bin-folder>");
     println!("  UltimateVintageUnlocker.exe {VICTORY_PATCH_FLAG} <victory-bogdy-folder>");
     println!("  UltimateVintageUnlocker.exe {VICTORY_RESTORE_FLAG} <victory-bogdy-folder>");
+    println!("  UltimateVintageUnlocker.exe {UNLOCK_ONLY_FLAG} <game-or-bin-folder>");
+    println!("  UltimateVintageUnlocker.exe {REMOVE_CONTROLLER_FLAG} <game-or-bin-folder>");
+    println!("  UltimateVintageUnlocker.exe {ICON_FLAG} <game-or-bin-folder-or-exe>");
 }
 
 /// Handle `--patch-larpcity-exe` / `--restore-larp-backup`.
@@ -271,6 +278,90 @@ fn run_victory_cli(args: &[String]) -> Option<i32> {
     Some(code)
 }
 
+/// Handle `--install-unlock-only <folder>` (unlock only, no controller
+/// proxy) and `--remove-controller <folder>` (remove a previously installed
+/// controller proxy, restoring a third-party `xinput1_4.dll` backup if any).
+/// Returns the exit code when either flag was given.
+fn run_install_cli(args: &[String]) -> Option<i32> {
+    let unlock_only = flag_value(args, UNLOCK_ONLY_FLAG);
+    let remove_controller = flag_value(args, REMOVE_CONTROLLER_FLAG);
+    if unlock_only.is_none() && remove_controller.is_none() {
+        return None;
+    }
+    let attached = diagnostic::ensure_console();
+    let created_console = !attached;
+
+    if unlock_only.is_some() && remove_controller.is_some() {
+        println!("Pass only one of {UNLOCK_ONLY_FLAG} and {REMOVE_CONTROLLER_FLAG}.");
+        print_usage();
+        maybe_pause(created_console);
+        return Some(2);
+    }
+    let (is_install, value) = match (unlock_only, remove_controller) {
+        (Some(v), None) => (true, v),
+        (None, Some(v)) => (false, v),
+        _ => unreachable!(),
+    };
+    let Some(value) = value else {
+        print_usage();
+        maybe_pause(created_console);
+        return Some(2);
+    };
+
+    let bin = cli_bin_path(&value);
+    let result = if is_install {
+        core::install(&bin, core::InstallMode::UnlockOnly, 0)
+    } else {
+        core::remove_controller_support(&bin)
+    };
+    let code = match result {
+        Ok(msg) => {
+            println!("{msg}");
+            0
+        }
+        Err(e) => {
+            println!("Error: {e}");
+            1
+        }
+    };
+    maybe_pause(created_console);
+    Some(code)
+}
+
+/// Handle `--patch-icon <folder-or-exe>`: replace the runner exe's icon
+/// with the embedded GTA VI icon (backup created first).
+/// Returns the exit code when the flag was given.
+fn run_icon_cli(args: &[String]) -> Option<i32> {
+    let value = flag_value(args, ICON_FLAG)?;
+    let attached = diagnostic::ensure_console();
+    let created_console = !attached;
+    let Some(value) = value else {
+        print_usage();
+        maybe_pause(created_console);
+        return Some(2);
+    };
+    let code = match core::patch_runner_icon(&PathBuf::from(&value)) {
+        Ok(report) => {
+            println!("Icon patched: {}", report.exe.display());
+            println!("Original backed up as: {}", report.backup.display());
+            println!(
+                "Icon frames: {} ({} old resource(s) removed)",
+                report.frames, report.removed
+            );
+            if report.was_signed {
+                println!("Warning: the exe was signed; its signature is now invalid.");
+            }
+            0
+        }
+        Err(e) => {
+            println!("Error: {e}");
+            1
+        }
+    };
+    maybe_pause(created_console);
+    Some(code)
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--check-controller") {
@@ -283,6 +374,12 @@ fn main() {
         std::process::exit(code);
     }
     if let Some(code) = run_victory_cli(&args) {
+        std::process::exit(code);
+    }
+    if let Some(code) = run_install_cli(&args) {
+        std::process::exit(code);
+    }
+    if let Some(code) = run_icon_cli(&args) {
         std::process::exit(code);
     }
     app::run();

@@ -16,6 +16,10 @@ pub const EXPECTED_PROXY_HASH: &str =
 pub const ORIGINAL_DLL: &[u8] = include_bytes!("../../xinput1_4.dll");
 pub const PROXY_DLL: &[u8] = include_bytes!("../../proxy/xinput1_4.dll");
 
+/// GTA VI icon embedded for `patch_runner_icon` (same bytes as the
+/// installer's own embedded app icon).
+pub const GTA_ICON_BYTES: &[u8] = include_bytes!("../assets/app.ico");
+
 const COMPANION_NAME: &str = "unlocker_original.dll";
 const SLOT_FILE_NAME: &str = "gimzzy_controller_slot.txt";
 const DLL_NAME: &str = "xinput1_4.dll";
@@ -475,6 +479,280 @@ pub fn install_controller_beta(bin: &Path, slot: u32) -> Result<String, String> 
             "Beta installation failed: {e}\nThe companion or controller slot file may have been created or updated. Existing files are preserved as backups.\n{config_result}"
         )),
     }
+}
+
+/// State of the `xinput1_4.dll` in a bin folder.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum XinputState {
+    /// No `xinput1_4.dll` in the folder.
+    Missing,
+    /// This installer's bundled unlocker DLL.
+    BundledUnlocker,
+    /// This installer's controller proxy DLL.
+    ControllerProxy,
+    /// Any other DLL (for example Kerosene's `xinput1_4.dll`).
+    Foreign,
+}
+
+/// Classify the `xinput1_4.dll` in a bin folder (no writes).
+pub fn xinput_state(bin: &Path) -> XinputState {
+    let Ok(bin_path) = get_game_bin(bin) else {
+        return XinputState::Missing;
+    };
+    let target = bin_path.join(DLL_NAME);
+    if !target.is_file() {
+        return XinputState::Missing;
+    }
+    match file_sha256_hex(&target) {
+        Ok(hash) if hash == EXPECTED_XINPUT_HASH => XinputState::BundledUnlocker,
+        Ok(hash) if hash == EXPECTED_PROXY_HASH => XinputState::ControllerProxy,
+        _ => XinputState::Foreign,
+    }
+}
+
+/// How the installer treats controller support.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum InstallMode {
+    /// Unlock only: no controller proxy, companion DLL or controller slot
+    /// file. On runners whose unlock lives in the executable, an existing
+    /// `xinput1_4.dll` (for example Kerosene's) is left untouched.
+    UnlockOnly,
+    /// Unlock plus controller support (controller proxy DLL, companion DLL
+    /// and controller slot file).
+    UnlockAndController,
+}
+
+/// True for runners whose unlock is applied by patching the game executable,
+/// so no bundled DLL is needed when installing the unlock alone.
+fn unlock_lives_in_exe(runner: RunnerKind, larp_state: LarpExeState) -> bool {
+    matches!(
+        runner,
+        RunnerKind::LarpCity | RunnerKind::Vodka | RunnerKind::MiniXs | RunnerKind::VictoryBogdy
+    ) || (runner == RunnerKind::Unknown
+        && matches!(
+            larp_state,
+            LarpExeState::Unpatched | LarpExeState::Patched | LarpExeState::Other
+        ))
+}
+
+/// Newest `xinput1_4.dll.backup-<id>` whose bytes are neither of the bundled
+/// payloads (i.e. a previous third-party DLL such as Kerosene's).
+fn newest_foreign_xinput_backup(bin_path: &Path) -> Option<PathBuf> {
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    for entry in fs::read_dir(bin_path).ok()?.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !is_backup_file_name(&name) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(hash) = file_sha256_hex(&path) else {
+            continue;
+        };
+        if hash == EXPECTED_XINPUT_HASH || hash == EXPECTED_PROXY_HASH {
+            continue;
+        }
+        let modified = entry
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        let candidate = (modified, path);
+        if best.as_ref().is_none_or(|(t, _)| candidate.0 > *t) {
+            best = Some(candidate);
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+fn move_to_backup(path: &Path) -> Result<PathBuf, String> {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".to_string());
+    let backup = path.with_file_name(format!("{name}.backup-{}", new_id()));
+    fs::rename(path, &backup).map_err(|e| format!("Cannot back up {}: {e}", path.display()))?;
+    Ok(backup)
+}
+
+fn slot_file_is_valid(path: &Path) -> bool {
+    fs::read_to_string(path).ok().is_some_and(|text| {
+        (1..=3).contains(&text.len())
+            && text.bytes().all(|b| b.is_ascii_digit())
+            && text.parse::<u32>().is_ok_and(|value| value <= 255)
+    })
+}
+
+/// Remove the controller layer this installer added. On Gimzzy/CNF-style
+/// runners (where the bundled DLL is the unlock) the proxy is replaced by the
+/// plain unlocker DLL; on exe-patched runners the proxy is removed and the
+/// newest third-party DLL backup (e.g. Kerosene's `xinput1_4.dll`) is
+/// restored when one exists, otherwise the proxy is moved to a backup. The
+/// companion `unlocker_original.dll` and controller slot file are moved to
+/// backups. Foreign `xinput1_4.dll` files are never modified, and the game
+/// executable is left alone.
+pub fn remove_controller_support(bin: &Path) -> Result<String, String> {
+    let bin_path = get_game_bin(bin)?;
+    let runner = classify_runner(&bin_path);
+    let larp_state = larp_exe_state(&bin_path);
+    let exe_based = unlock_lives_in_exe(runner, larp_state);
+    let mut lines: Vec<String> = Vec::new();
+
+    let target = bin_path.join(DLL_NAME);
+    if target.is_file() {
+        let hash = file_sha256_hex(&target)?;
+        if hash == EXPECTED_PROXY_HASH {
+            if exe_based {
+                if let Some(backup) = newest_foreign_xinput_backup(&bin_path) {
+                    restore_xinput(&bin_path, &backup)?;
+                    lines.push(format!(
+                        "Controller proxy removed. Previous xinput1_4.dll restored from backup:\n{}",
+                        backup.display()
+                    ));
+                } else {
+                    let backup = move_to_backup(&target)?;
+                    lines.push(format!(
+                        "Controller proxy removed. The proxy DLL was saved as:\n{}",
+                        backup.display()
+                    ));
+                }
+            } else {
+                // Gimzzy/CNF-style runner: the bundled unlocker DLL is the
+                // unlock, so keep it (without the controller proxy).
+                let msg = install_xinput(&bin_path)?;
+                lines.push(format!(
+                    "Controller proxy replaced by the plain unlocker DLL.\n{msg}"
+                ));
+            }
+        } else if hash == EXPECTED_XINPUT_HASH {
+            lines.push(
+                "The bundled unlocker DLL is kept (no controller proxy installed).".to_string(),
+            );
+        } else {
+            lines.push("The existing xinput1_4.dll was left untouched.".to_string());
+        }
+    } else {
+        lines.push("No xinput1_4.dll is installed.".to_string());
+    }
+
+    let companion = bin_path.join(COMPANION_NAME);
+    if companion.is_file() {
+        if file_sha256_hex(&companion).is_ok_and(|hash| hash == EXPECTED_XINPUT_HASH) {
+            let backup = move_to_backup(&companion)?;
+            lines.push(format!(
+                "Companion DLL removed (saved as backup):\n{}",
+                backup.display()
+            ));
+        }
+    }
+    let slot = bin_path.join(SLOT_FILE_NAME);
+    if slot.is_file() && slot_file_is_valid(&slot) {
+        let backup = move_to_backup(&slot)?;
+        lines.push(format!(
+            "Controller slot file removed (saved as backup):\n{}",
+            backup.display()
+        ));
+    }
+    Ok(lines.join("\n"))
+}
+
+/// Complete install used by the wizard and the CLI.
+///
+/// * `UnlockOnly` patches the runner executable where licensing lives in the
+///   exe and leaves any existing `xinput1_4.dll` untouched (so Kerosene's DLL
+///   keeps working). Gimzzy/CNF-style runners, which need the bundled
+///   unlocker DLL, get the plain unlocker DLL without the controller proxy,
+///   companion DLL or slot file.
+/// * `UnlockAndController` is the full install: controller proxy, companion
+///   DLL, slot file and the runner exe patch where needed.
+pub fn install(bin: &Path, mode: InstallMode, slot: u32) -> Result<String, String> {
+    let bin_path = get_game_bin(bin)?;
+    let runner = classify_runner(&bin_path);
+    let larp_state = larp_exe_state(&bin_path);
+    if mode == InstallMode::UnlockAndController && slot > 255 {
+        return Err("The joystick number must be from 0 to 255. No files were changed.".to_string());
+    }
+    let exe_based = unlock_lives_in_exe(runner, larp_state);
+    let mut body = String::new();
+
+    if mode == InstallMode::UnlockAndController {
+        body.push_str(&install_controller_beta(&bin_path, slot)?);
+    }
+
+    let patch = match runner {
+        RunnerKind::MiniXs => Some(patch_minixs_exe(&bin_path)),
+        RunnerKind::VictoryBogdy => Some(patch_victory_bogdy_exe(&bin_path)),
+        RunnerKind::LarpCity | RunnerKind::Vodka => {
+            let force = runner == RunnerKind::Vodka || larp_state == LarpExeState::Other;
+            Some(patch_larpcity_exe(&bin_path, force))
+        }
+        RunnerKind::Gimzzy => {
+            // The unlock lives in the DLL for Gimzzy/CNF; keep the historical
+            // best-effort larp.exe patch attempt (ignored if it does not apply).
+            if larp_state != LarpExeState::NoExe {
+                let _ = patch_larpcity_exe(&bin_path, true);
+            }
+            None
+        }
+        RunnerKind::Unknown if larp_state != LarpExeState::NoExe => Some(patch_larpcity_exe(
+            &bin_path,
+            larp_state == LarpExeState::Other,
+        )),
+        RunnerKind::Unknown => None,
+    };
+
+    match patch {
+        None => {}
+        Some(Ok(report)) => {
+            let exe_name = report
+                .exe
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("exe");
+            if report.already_patched {
+                body.push_str(&format!(
+                    "\n\n{exe_name} is already patched: {}\nSHA-256: {}",
+                    report.exe.display(),
+                    report.sha256_after
+                ));
+            } else {
+                body.push_str(&format!(
+                    "\n\n{exe_name} patched: {}\nSHA-256 before: {}\nSHA-256 after: {}",
+                    report.exe.display(),
+                    report.sha256_before,
+                    report.sha256_after
+                ));
+            }
+        }
+        Some(Err(e)) => {
+            if mode == InstallMode::UnlockOnly {
+                return Err(format!(
+                    "{e}\n\nUnlock-only installation did not complete, so the game was not unlocked. The game executable was not changed."
+                ));
+            }
+            // Full install: controller support is installed, but report the
+            // exe patch failure instead of claiming full success silently.
+            body.push_str(&format!(
+                "\n\nWarning: the game executable could not be patched: {e}"
+            ));
+        }
+    }
+
+    if mode == InstallMode::UnlockOnly {
+        body.push_str("\n\nUnlock-only mode: no controller support was installed.");
+        if exe_based {
+            let cleanup = remove_controller_support(&bin_path)?;
+            body.push('\n');
+            body.push_str(&cleanup);
+        } else {
+            let msg = install_xinput(&bin_path)?;
+            body.push('\n');
+            body.push_str(&msg);
+            let cleanup = remove_controller_support(&bin_path)?;
+            body.push('\n');
+            body.push_str(&cleanup);
+        }
+    }
+    Ok(body)
 }
 
 /// Folder of the Victory Bogdy build the launcher has marked as active
@@ -1656,6 +1934,32 @@ pub fn find_latest_xinput_backup(bin: &Path) -> Option<PathBuf> {
     best.map(|(_, p)| p)
 }
 
+/// Resolve any supported runner exe from a folder, its `bin` folder, or
+/// the exe file itself: MiniXS/MiniVI and Victory Bogdy exes first, then
+/// the `larp.exe`/`vodka.exe` pair.
+pub fn resolve_runner_exe(path: &Path) -> Result<PathBuf, String> {
+    if path.is_file() {
+        return Ok(path.to_path_buf());
+    }
+    let bin = resolve_bin(path);
+    if let Some(name) = find_marker(&bin, MINIXS_EXE_MARKERS) {
+        return Ok(bin.join(name));
+    }
+    if let Some(name) = find_marker(&bin, VICTORY_EXE_MARKERS) {
+        return Ok(bin.join(name));
+    }
+    larp_exe_path(&bin).map_err(|e| e.to_string())
+}
+
+/// Replace the icon of the runner exe in `path` (any supported runner:
+/// Gimzzy/CNF/larp-amd/LarpCity `larp.exe`, Vodka `vodka.exe`,
+/// MiniXS/MiniVI, Victory Bogdy) with the embedded GTA VI icon. The
+/// original exe is backed up to `<exe>.icon-backup` first.
+pub fn patch_runner_icon(path: &Path) -> Result<crate::icon::IconPatchReport, String> {
+    let exe = resolve_runner_exe(path)?;
+    crate::icon::patch_exe_icon(&exe, GTA_ICON_BYTES)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2293,6 +2597,200 @@ mod tests {
             Err(LarpPatchError::NoExe)
         ));
         assert_eq!(victory_bogdy_exe_state(&bin), VictoryBogdyExeState::NoExe);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn xinput_state_classifies_payloads() {
+        let root = temp_root("xinput-state");
+        let bin = layout(&root, "Gimzzy-Larp", "bin", &[]);
+        assert_eq!(xinput_state(&bin), XinputState::Missing);
+        fs::write(bin.join(DLL_NAME), b"kerosene dll").unwrap();
+        assert_eq!(xinput_state(&bin), XinputState::Foreign);
+        fs::write(bin.join(DLL_NAME), ORIGINAL_DLL).unwrap();
+        assert_eq!(xinput_state(&bin), XinputState::BundledUnlocker);
+        fs::write(bin.join(DLL_NAME), PROXY_DLL).unwrap();
+        assert_eq!(xinput_state(&bin), XinputState::ControllerProxy);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn unlock_only_keeps_foreign_xinput_on_larpcity() {
+        let root = temp_root("unlock-only-kerosene");
+        let bin = layout(&root, "Larp", "bin", &["larp.exe"]);
+        fs::write(
+            bin.parent().unwrap().join("BUILD.txt"),
+            b"LarpCity v1.3.0 - Windows",
+        )
+        .unwrap();
+        let (fake, offsets) = fake_larp_exe();
+        fs::write(bin.join("larp.exe"), &fake).unwrap();
+        fs::write(bin.join(DLL_NAME), b"kerosene xinput").unwrap();
+
+        let msg = install(&bin, InstallMode::UnlockOnly, 0).unwrap();
+        assert!(msg.contains("Unlock-only"), "{msg}");
+        assert!(msg.contains("left untouched"), "{msg}");
+        // Kerosene's DLL is untouched and no controller files were added.
+        assert_eq!(fs::read(bin.join(DLL_NAME)).unwrap(), b"kerosene xinput");
+        assert_eq!(backup_files(&bin).len(), 0);
+        assert!(!bin.join(COMPANION_NAME).exists());
+        assert!(!bin.join(SLOT_FILE_NAME).exists());
+        // The exe was patched.
+        assert_eq!(larp_exe_state(&bin), LarpExeState::Patched);
+        let patched = fs::read(bin.join("larp.exe")).unwrap();
+        for (i, (_, repl)) in LARP_PATCH_SITES.iter().enumerate() {
+            let off = offsets[i];
+            assert_eq!(&patched[off..off + repl.len()], *repl, "site {i}");
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn unlock_only_gimzzy_installs_plain_unlocker_without_controller_files() {
+        let root = temp_root("unlock-only-gimzzy");
+        let bin = layout(&root, "Gimzzy-Larp", "bin", &["larp.exe"]);
+        fs::write(bin.join("larp.exe"), b"fake gimzzy build").unwrap();
+        fs::write(bin.join(DLL_NAME), b"previous dll").unwrap();
+
+        let msg = install(&bin, InstallMode::UnlockOnly, 0).unwrap();
+        assert!(msg.contains("Unlock-only"), "{msg}");
+        assert_eq!(fs::read(bin.join(DLL_NAME)).unwrap(), ORIGINAL_DLL);
+        let backups = backup_files(&bin);
+        assert_eq!(backups.len(), 1);
+        assert_eq!(fs::read(&backups[0]).unwrap(), b"previous dll");
+        assert!(!bin.join(COMPANION_NAME).exists());
+        assert!(!bin.join(SLOT_FILE_NAME).exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn unlock_only_switches_off_previous_controller_proxy() {
+        let root = temp_root("unlock-only-switch");
+        let bin = layout(&root, "Larp", "bin", &["larp.exe"]);
+        fs::write(
+            bin.parent().unwrap().join("BUILD.txt"),
+            b"LarpCity v1.3.0 - Windows",
+        )
+        .unwrap();
+        let (fake, _) = fake_larp_exe();
+        fs::write(bin.join("larp.exe"), &fake).unwrap();
+        fs::write(bin.join(DLL_NAME), b"kerosene xinput").unwrap();
+
+        // First: full install (proxy + companion + slot + foreign backup).
+        let full = install(&bin, InstallMode::UnlockAndController, 2).unwrap();
+        assert!(full.contains("Controller beta installed"), "{full}");
+        assert_eq!(fs::read(bin.join(DLL_NAME)).unwrap(), PROXY_DLL);
+        assert!(bin.join(COMPANION_NAME).is_file());
+        assert_eq!(fs::read(bin.join(SLOT_FILE_NAME)).unwrap(), b"2");
+        assert_eq!(backup_files(&bin).len(), 1);
+        assert_eq!(xinput_state(&bin), XinputState::ControllerProxy);
+
+        // Then: unlock-only removes the controller layer and restores Kerosene's DLL.
+        let msg = install(&bin, InstallMode::UnlockOnly, 0).unwrap();
+        assert!(msg.contains("Previous xinput1_4.dll restored"), "{msg}");
+        assert_eq!(fs::read(bin.join(DLL_NAME)).unwrap(), b"kerosene xinput");
+        assert!(!bin.join(COMPANION_NAME).exists());
+        assert!(!bin.join(SLOT_FILE_NAME).exists());
+        assert_eq!(larp_exe_state(&bin), LarpExeState::Patched);
+        assert_eq!(xinput_state(&bin), XinputState::Foreign);
+        let moved_companion = fs::read_dir(&bin).unwrap().flatten().any(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{COMPANION_NAME}.backup-"))
+        });
+        let moved_slot = fs::read_dir(&bin).unwrap().flatten().any(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{SLOT_FILE_NAME}.backup-"))
+        });
+        assert!(moved_companion, "companion moved to backup");
+        assert!(moved_slot, "slot file moved to backup");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn unlock_only_victory_and_minixs_leave_xinput_untouched() {
+        // Victory Bogdy: fake supported exe (v2.3.0 layout) + foreign DLL.
+        let root = temp_root("unlock-only-victory");
+        let bin = layout(&root, "VIctoryBogdy", "v2.3.0", &["victory-amd.exe"]);
+        let (fake, _, _) = fake_victory_exe(false);
+        fs::write(bin.join("victory-amd.exe"), &fake).unwrap();
+        fs::write(bin.join(DLL_NAME), b"kerosene xinput").unwrap();
+        let msg = install(&bin, InstallMode::UnlockOnly, 0).unwrap();
+        assert!(msg.contains("left untouched"), "{msg}");
+        assert_eq!(victory_bogdy_exe_state(&bin), VictoryBogdyExeState::Patched);
+        assert_eq!(fs::read(bin.join(DLL_NAME)).unwrap(), b"kerosene xinput");
+        assert!(!bin.join(COMPANION_NAME).exists());
+        assert!(!bin.join(SLOT_FILE_NAME).exists());
+        assert!(!bin.join("unlocker_original.dll").exists());
+        let _ = fs::remove_dir_all(&root);
+
+        // MiniXS: fake supported exe + foreign DLL.
+        let root = temp_root("unlock-only-minixs");
+        let bin = layout(&root, "MiniXS", "bin", &["MiniXS.exe"]);
+        let (fake, _) = fake_minixs_exe(0);
+        fs::write(bin.join("MiniXS.exe"), &fake).unwrap();
+        fs::write(bin.join(DLL_NAME), b"kerosene xinput").unwrap();
+        let msg = install(&bin, InstallMode::UnlockOnly, 0).unwrap();
+        assert!(msg.contains("left untouched"), "{msg}");
+        assert_eq!(minixs_exe_state(&bin), MiniXsExeState::Patched);
+        assert_eq!(fs::read(bin.join(DLL_NAME)).unwrap(), b"kerosene xinput");
+        assert!(!bin.join(COMPANION_NAME).exists());
+        assert!(!bin.join(SLOT_FILE_NAME).exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn unlock_only_failure_leaves_foreign_xinput_and_reports_error() {
+        let root = temp_root("unlock-only-fail");
+        let bin = layout(&root, "Larp", "bin", &["larp.exe"]);
+        fs::write(
+            bin.parent().unwrap().join("BUILD.txt"),
+            b"LarpCity v1.3.0 - Windows",
+        )
+        .unwrap();
+        fs::write(bin.join("larp.exe"), b"unsupported binary").unwrap();
+        fs::write(bin.join(DLL_NAME), b"kerosene xinput").unwrap();
+        let err = install(&bin, InstallMode::UnlockOnly, 0).unwrap_err();
+        assert!(
+            err.contains("Unlock-only installation did not complete"),
+            "{err}"
+        );
+        assert_eq!(fs::read(bin.join(DLL_NAME)).unwrap(), b"kerosene xinput");
+        assert!(!bin.join(COMPANION_NAME).exists());
+        assert!(!bin.join(SLOT_FILE_NAME).exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn full_install_reports_patch_failure_instead_of_silently_ignoring_it() {
+        let root = temp_root("full-victory-warn");
+        let bin = layout(&root, "VIctoryBogdy", "v9.9.9", &["victory-amd.exe"]);
+        fs::write(bin.join("victory-amd.exe"), b"unsupported victory build").unwrap();
+        let msg = install(&bin, InstallMode::UnlockAndController, 0).unwrap();
+        assert!(msg.contains("Controller beta installed"), "{msg}");
+        assert!(
+            msg.contains("Warning: the game executable could not be patched"),
+            "{msg}"
+        );
+        assert_eq!(fs::read(bin.join(DLL_NAME)).unwrap(), PROXY_DLL);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn remove_controller_support_gimzzy_keeps_plain_unlocker() {
+        let root = temp_root("remove-controller-gimzzy");
+        let bin = layout(&root, "Gimzzy-Larp", "bin", &["larp.exe"]);
+        fs::write(bin.join("larp.exe"), b"fake gimzzy build").unwrap();
+        install(&bin, InstallMode::UnlockAndController, 0).unwrap();
+        assert_eq!(xinput_state(&bin), XinputState::ControllerProxy);
+
+        let msg = remove_controller_support(&bin).unwrap();
+        assert!(msg.contains("plain unlocker DLL"), "{msg}");
+        assert_eq!(fs::read(bin.join(DLL_NAME)).unwrap(), ORIGINAL_DLL);
+        assert!(!bin.join(COMPANION_NAME).exists());
+        assert!(!bin.join(SLOT_FILE_NAME).exists());
+        assert_eq!(xinput_state(&bin), XinputState::BundledUnlocker);
         let _ = fs::remove_dir_all(&root);
     }
 

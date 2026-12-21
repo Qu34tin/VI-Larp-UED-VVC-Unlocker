@@ -1,0 +1,13 @@
+[package]
+name = "exe-icon-patcher"
+version = "1.0.0"
+edition = "2021"
+description = "Patch any Windows exe/dll to use a chosen .ico (default: GTA VI icon) by replacing its RT_ICON resources"
+license = "MIT"
+
+[[bin]]
+name = "ExeIconPatcher"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 2

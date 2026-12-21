@@ -42,11 +42,13 @@ A single native Windows executable (written in Rust) that installs the supplied 
 
 | Feature | Description |
 | --- | --- |
-| **One-click install** | Guided 3-step wizard: pick the game folder, pick the controller, confirm. Auto-detection pre-fills your folder. |
+| **One-click install** | Guided 3-step wizard: pick the game folder, choose controller support or unlock only, confirm. Auto-detection pre-fills your folder. |
 | **Seven runner families** | Gimzzy-Larp, CNF Larp, larp-amd, LarpCity, Vodka, MiniXS/MiniVI and Victory Bogdy — identified by exe hash, filename and folder corroboration. |
 | **Update-proof unlock** | On Vodka, LarpCity and Victory Bogdy the proxy DLL re-applies the `is_license_valid` override in memory at every launch, so game executable updates cannot strip the unlock. |
 | **Controller proxy** | Exports the full standard XInput surface (ordinals 2–8) and forwards to the companion unlocker, system XInput, then the legacy joystick API via your configured slot. |
-| **Safe by design** | Every replaced file is backed up first with a unique `backup-<id>` name; writes are staged and verified by hash before they land; foreign DLLs are refused, never overwritten. |
+| **Unlock only (no controller)** | Untick *Install controller support* (or use `--install-unlock-only`) to unlock without the controller proxy. On LarpCity, Vodka, MiniXS/MiniVI and Victory Bogdy an existing `xinput1_4.dll` (for example Kerosene's) is left untouched; a previously installed controller proxy is removed and your previous DLL backup restored. Gimzzy-Larp / CNF Larp get the plain unlocker DLL without the proxy, companion DLL or slot file. |
+| **Safe by design** | Every replaced file is backed up first with a unique `backup-<id>` name; writes are staged and verified by hash before they land; foreign DLLs are left untouched in unlock-only mode and backed up before replacement in controller mode. |
+| **Exe icon patcher** | Replace any runner exe's icon with the GTA VI logo (original backed up as `<exe>.icon-backup` first) — from the Recovery card or `--patch-icon`. Works for every runner. |
 | **Built-in recovery** | Restore any backup, reinstall the original unlocker, disable it, or restore the pristine game exe — anytime, from the wizard or the command line. |
 | **Controller diagnostic** | Live XInput + joystick sampling (`--check-controller`) to find the right joystick index; nothing is saved or sent anywhere. |
 
@@ -59,9 +61,11 @@ A single native Windows executable (written in Rust) that installs the supplied 
 | LarpCity (larpcity/larp) | Game folder or its `bin` folder containing `larp.exe` | `larp.exe` patched in place (five exact sites, verified unique per build); unrecognised builds use the `is_license_valid` override fallback. Original backed up as `larp.exe.backup-<id>` — undo via **Recovery → Restore original larp.exe** or `--restore-larp-backup` | Proxy DLL, full XInput surface |
 | Vodka (vodka-win64) | Folder containing `vodka.exe` (standalone NVIDIA RTX runner launching your own copy of the Xbox Series title) | `vodka.exe` `is_license_valid` override (original backed up as `vodka.exe.backup-<id>` first), re-applied in memory at every launch by the runtime patcher | Proxy DLL, full XInput surface (SDL3-compatible) |
 | MiniXS / MiniVI | Folder containing `MiniXS.exe` or `MiniVI.exe` | License-object references patched in the exe (v2.1.1, v2.1.2 and v2.2.1 supported; original backed up as `MiniXS.exe.backup-<id>`) — undo via **Recovery → Restore original MiniXS.exe** or `--restore-minixs-backup` | Proxy DLL beside the exe |
-| Victory Bogdy | Launcher version folder containing `victory-amd.exe` (also `victory.exe`, `victory-nvidia.exe`, `victory-intel.exe`) | `is_license_valid` licence-object references patched in the runner exe (v1.4.0, v2.2.0, v2.3.0, v2.4.0 and v2.5.0 verified; original backed up as `victory-amd.exe.backup-<id>`) — undo via **Recovery → Restore original Victory exe** or `--restore-victory-backup` | Proxy DLL beside the runner exe (full XInput surface, SDL3-compatible) |
+| Victory Bogdy | Launcher version folder containing `victory-amd.exe` (also `victory.exe`, `victory-nvidia.exe`, `victory-intel.exe`) | `is_license_valid` licence-object references patched in the runner exe (v1.4.0, v2.2.0, v2.3.0, v2.4.0, v2.5.0, v2.6.0, v2.7.0 and v3.0.0 supported; original backed up as `victory-amd.exe.backup-<id>`) — undo via **Recovery → Restore original Victory exe** or `--restore-victory-backup` | Proxy DLL beside the runner exe (full XInput surface, SDL3-compatible); optional (see unlock only) |
 
 The installer auto-detects a matching folder in your Documents, Desktop, Downloads and Program Files folders, plus the active Victory Bogdy build under `%LOCALAPPDATA%\VIctoryBogdy\launcher\versions`, and validates every selection before touching any file. You can pick either the top game folder (e.g. `…\Larp`) or its `bin` folder — the installer resolves both and shows which executable and runner it detected.
+
+Controller support is optional. Untick **Install controller support** in step 2 (or run `--install-unlock-only`) to unlock without the controller proxy: on runners whose unlock lives in the exe the existing `xinput1_4.dll` is left untouched, so setups such as LarpCity with [Kerosene's `xinput1_4.dll`](https://github.com/Qu34tin/VI-Larp-UED-VVC-Unlocker/issues/27) keep working. If this installer's controller proxy is already present, unlock-only mode removes it and restores your previous `xinput1_4.dll` backup when available.
 
 ## How it works
 
@@ -70,14 +74,15 @@ The installer auto-detects a matching folder in your Documents, Desktop, Downloa
 3. **Exe patching where licensing lives in the exe** — LarpCity (`larp.exe` byte sites + `is_license_valid` fallback), Vodka (`is_license_valid` override), MiniXS/MiniVI (license-object retargeting) and Victory Bogdy (license-object retargeting, code-shape signatures with wildcard displacements) are patched in place when the build is recognised; unrecognised builds fall back to the override patch, always with a backup first.
 4. **Runtime patcher** — the installed proxy DLL's `DllMain` scans the host exe's loaded image on every launch and re-applies the `is_license_valid` override in memory (`mov al,1; ret`). Because this runs each start, an exe update can no longer strip the unlock on Vodka/LarpCity/Victory Bogdy.
 5. **Controller proxy** — the DLL exports all standard XInput functions by name at their original ordinals (2–8: GetState, SetState, GetCapabilities, Enable, GetAudioDeviceIds, GetBatteryInformation, GetKeystroke) and resolves each call against the companion `unlocker_original.dll`, then the system XInput DLL, then your configured joystick slot (`gimzzy_controller_slot.txt`).
+6. **Unlock only** — when controller support is unticked, steps 3 (exe patching) and 5 (controller proxy) separate: exe-patched runners are patched as usual with no DLL installed and any existing `xinput1_4.dll` left untouched; Gimzzy-Larp / CNF Larp receive the plain unlocker DLL (`xinput1_4.dll`, same payload as `unlocker_original.dll`) with no companion DLL or slot file. Switching from a previous controller install removes the proxy, restores the newest third-party `xinput1_4.dll.backup-<id>` (e.g. Kerosene's DLL) when one exists, and moves the companion DLL and slot file to backups.
 
 ## Installation
 
 1. Download [`UltimateVintageUnlocker.exe`](https://github.com/Qu34tin/VI-Larp-UED-VVC-Unlocker/releases/latest/download/UltimateVintageUnlocker.exe) from the latest release. Nothing else is needed.
 2. Close the game, then double-click the installer.
 3. **Choose your game folder** — the auto-detected folder is pre-filled; use *Browse…* to pick another one.
-4. **Pick your controller** — select the joystick number (usually `0`). Not sure? Click *Check controller* and move your sticks/buttons; the diagnostic shows live readings and the joystick index.
-5. **Confirm and play** — click *Install + controller*, confirm, then start the game with your existing launcher (`play.cmd`, LarpCity/larp-amd launcher, Vodka launcher, MiniXS, the Victory Bogdy launcher, …).
+4. **Controller (optional)** — to use a gamepad, leave *Install controller support* ticked and select the joystick number (usually `0`). Not sure? Click *Check controller* and move your sticks/buttons; the diagnostic shows live readings and the joystick index. To unlock without controller support (for example to keep Kerosene's `xinput1_4.dll` on LarpCity), untick the checkbox.
+5. **Confirm and play** — click *Install + controller* (or *Install unlock only*), confirm, then start the game with your existing launcher (`play.cmd`, LarpCity/larp-amd launcher, Vodka launcher, MiniXS, the Victory Bogdy launcher, …).
 
 No administrator rights are required, but the selected folder must be writable.
 
@@ -92,6 +97,9 @@ No administrator rights are required, but the selected folder must be writable.
 | `UltimateVintageUnlocker.exe --restore-minixs-backup <game-or-bin-folder>` | Restore the pristine MiniXS/MiniVI exe from its newest backup. |
 | `UltimateVintageUnlocker.exe --patch-victory-exe <victory-bogdy-folder>` | Patch the Victory Bogdy runner exe (`victory-amd.exe` and the other profiles) license references in place. |
 | `UltimateVintageUnlocker.exe --restore-victory-backup <victory-bogdy-folder>` | Restore the pristine Victory Bogdy runner exe from its newest backup. |
+| `UltimateVintageUnlocker.exe --install-unlock-only <game-or-bin-folder>` | Install the unlock only (no controller proxy, companion DLL or slot file). On LarpCity, Vodka, MiniXS/MiniVI and Victory Bogdy an existing `xinput1_4.dll` is left untouched; Gimzzy-Larp / CNF Larp get the plain unlocker DLL. |
+| `UltimateVintageUnlocker.exe --remove-controller <game-or-bin-folder>` | Remove the controller proxy installed by this installer while keeping the unlock; restores a previous `xinput1_4.dll` backup (e.g. Kerosene's) when available. |
+| `UltimateVintageUnlocker.exe --patch-icon <game-or-bin-folder-or-exe>` | Replace the runner exe's icon with the embedded GTA VI icon (backup created first). |
 
 ```powershell
 UltimateVintageUnlocker.exe --patch-larpcity-exe <game-or-bin-folder>
@@ -100,6 +108,9 @@ UltimateVintageUnlocker.exe --patch-minixs-exe <game-or-bin-folder>
 UltimateVintageUnlocker.exe --restore-minixs-backup <game-or-bin-folder>
 UltimateVintageUnlocker.exe --patch-victory-exe <victory-bogdy-folder>
 UltimateVintageUnlocker.exe --restore-victory-backup <victory-bogdy-folder>
+UltimateVintageUnlocker.exe --install-unlock-only <game-or-bin-folder>
+UltimateVintageUnlocker.exe --remove-controller <game-or-bin-folder>
+UltimateVintageUnlocker.exe --patch-icon <game-or-bin-folder-or-exe>
 UltimateVintageUnlocker.exe --check-controller 15
 ```
 
@@ -114,6 +125,8 @@ Every replaced file is backed up first (`xinput1_4.dll.backup-<id>` in the same 
 - **Disable unlocker** — move the exact bundled unlocker DLL into a backup.
 - **Restore original larp.exe** — put back the pristine `larp.exe` from the newest `larp.exe.backup-<id>` (LarpCity; the patched exe is backed up first). For Vodka, rename `vodka.exe.backup-<id>` back to `vodka.exe` to undo.
 - **Restore original Victory exe** — put back the pristine Victory Bogdy runner from the newest `victory-amd.exe.backup-<id>` (the patched exe is backed up first).
+- **Remove controller support** — remove the controller proxy installed by this installer while keeping the unlock. On LarpCity, Vodka, MiniXS/MiniVI and Victory Bogdy a previous `xinput1_4.dll` backup (for example Kerosene's) is restored when available; on Gimzzy-Larp / CNF Larp the proxy is replaced by the plain unlocker DLL. The companion DLL and slot file are moved to backups.
+- **Patch exe icon (GTA VI)** — replace the runner exe's icon with the embedded GTA VI icon (the original is backed up as `<exe>.icon-backup`).
 
 ## Controller diagnostic
 
@@ -123,7 +136,7 @@ Run `UltimateVintageUnlocker.exe --check-controller [seconds]` (1–120, default
 
 | File | SHA-256 |
 | --- | --- |
-| `UltimateVintageUnlocker.exe` (v2.0.8 installer) | `5C79E134C24355550F04F282E61B24005D372CEAD670B2485F7233A0692EFBFF` |
+| `UltimateVintageUnlocker.exe` (v2.0.12 installer) | `436647F26C6885A046D07460CD2AD9F6AC7A3D3BD2329A97BD0D03AF29A28756` |
 | Bundled unlocker DLL (`xinput1_4.dll`) | `9DFEAE0B32A3E39377906707148235792CB167432911CAC60360B05D69533ECF` |
 | Controller-proxy DLL (`proxy/xinput1_4.dll`, installed with controller support) | `2F080DCC3B116133003AEBB59D2F94A6767907E85B5A4AC41F7AA6C45AA5023A` |
 
@@ -137,7 +150,7 @@ The hash only proves your file matches the published one — it says nothing abo
 
 - **Unsigned binaries:** the installer and the bundled DLLs have no Authenticode signature, so Windows SmartScreen will warn you. That is expected for unsigned binaries — verify the SHA-256 hashes above if in doubt.
 - **A DLL runs code inside the game process.** The supplied unlocker payload's origin has not been independently verified. Only use it if you trust the source and are entitled to use the content.
-- **Reversible by design:** every change is backed up first and can be undone from the Recovery card or the command line. The genuinely foreign files (e.g. a DLL that does not match the bundled payload) are refused rather than overwritten.
+- **Reversible by design:** every change is backed up first and can be undone from the Recovery card or the command line. Foreign `xinput1_4.dll` files (e.g. a DLL that does not match the bundled payload) are left untouched in unlock-only mode and backed up as `xinput1_4.dll.backup-<id>` before the controller proxy replaces them in controller mode.
 
 ## Troubleshooting
 
@@ -149,6 +162,8 @@ The hash only proves your file matches the published one — it says nothing abo
 | **Controller not recognised in game** | Make sure you are on v2.0.7 or newer (the proxy now exports the full XInput surface SDL3/LarpCity need), then rerun the installer and re-check the joystick number with *Check controller*. Device numbers can shift when devices are reconnected. |
 | **Controller shows in the diagnostic but not in game** | The diagnostic reads Windows APIs, not the game; a detected device is not a guarantee of in-game support. Try a different slot number, and verify the game folder actually contains the installed `xinput1_4.dll` + `unlocker_original.dll`. |
 | **After a game update** | Updates may overwrite `bin` files — rerun the installer. On Vodka, LarpCity and Victory Bogdy the runtime patcher re-applies the unlock in memory every launch (when its proxy DLL is loaded), so an exe-only update no longer strips it. |
+| **Controller drift / camera spins with Kerosene (LarpCity)** | This installer's controller proxy conflicts with setups that rely on Kerosene's `xinput1_4.dll`. Rerun the installer with *Install controller support* unticked (or run `--install-unlock-only`): `larp.exe` is patched and Kerosene's DLL is left untouched. If the proxy was already installed, use *Recovery → Remove controller support* (or `--remove-controller`) to restore your previous DLL backup. |
+| **Victory Bogdy not recognised (v2.7.0 / v3.0.0)** | Use v2.0.12 or newer. Earlier v2.0.11 was built from a branch that predates Victory Bogdy support and asks for `larp.exe`/`MiniXS.exe`; v2.0.12 recognises `victory-amd.exe` and patches v1.4.0, v2.2.0–v2.7.0 and v3.0.0. |
 | **Windows SmartScreen warning** | Expected for unsigned binaries. Verify the SHA-256 above, then choose *More info → Run anyway* only if you trust the source. |
 
 ## Build from source
@@ -183,6 +198,7 @@ cargo test --manifest-path installer-rust/Cargo.toml
 | `installer-rust/` | The native installer (Rust + egui): wizard GUI, file operations, exe patching, controller diagnostic |
 | `proxy/` | Controller-proxy C source (`proxy.c`, `mapping.h`), `proxy.def` exports, and the prebuilt `xinput1_4.dll` payload |
 | `xinput1_4.dll` | Bundled unlocker payload (embedded in the installer at build time) |
+| `icon-patcher/` | Standalone Rust CLI that patches an exe icon (embedded GTA VI icon) |
 | `assets/` | Project banner artwork |
 | `docs/` | Project website (GitHub Pages) |
 
